@@ -231,6 +231,7 @@ function renderMark(st) {
   const r = round(markRid) || round(S.cur.rid) || rs[0]; markRid = r.id;
   const tids = Object.keys(S.teams).sort((a, b) => S.teams[a].name.localeCompare(S.teams[b].name));
   let h = `<p><button class="${markMode === "q" ? "" : "ghost"}" data-mm="q">Mark by question</button> <button class="${markMode === "t" ? "" : "ghost"}" data-mm="t">All answers by team</button></p><p>${rs.map(x => `<button class="${x.id === r.id ? "" : "ghost"}" data-mr="${esc(x.id)}">${esc(x.title)}</button>`).join(" ")}</p>`;
+  if (r.cfg && r.cfg.ref) h += `<p class="card" style="padding:.6em .9em;font-size:.85em">${esc(r.cfg.ref)}</p>`;
   const wireTop = () => { st.querySelectorAll("[data-mr]").forEach(b => b.onclick = () => { markRid = b.dataset.mr; renderStage(); }); st.querySelectorAll("[data-mm]").forEach(b => b.onclick = () => { markMode = b.dataset.mm; renderStage(); }); };
   if (markMode === "q") {
     // one row per question; identical answers are grouped so one click marks every team that gave it
@@ -258,7 +259,7 @@ function renderMark(st) {
       } else {
         const l = tids.filter(t => (S.sheet[r.id] || {})[t]).map(t => [t, S.sheet[r.id][t].a[i] || "", sheetOk(r, t, i)]);
         const key = r.cfg && (r.cfg.show || [])[i];
-        h += `<tr><td class="num"><b>${i + 1}</b></td><td>${key ? `<span class="muted">${esc(key)}:</span> ` : ""}${chips(i, "sheet", 0, l) || '<span class="muted">no answers</span>'}</td></tr>`;
+        h += `<tr><td class="num"><b>${i + 1}</b></td><td>${key ? `<span class="muted">${esc(key)}:</span> ` : ""}${chips(i, "sheet", 0, l) || '<span class="muted">no answers</span>'}${r.cfg && r.cfg.explain && r.cfg.explain[i] ? `<div class="muted" style="font-size:.75em">${esc(r.cfg.explain[i])}</div>` : ""}</td></tr>`;
       }
     }
     h += `</table><p class="muted">${Object.keys(r.type === "seq" ? {} : (S.sheet[r.id] || {})).length ? Object.keys(S.sheet[r.id]).length + " of " + tids.length + " teams have saved answers for this round." : ""}</p><div style="height:4em"></div>`;
