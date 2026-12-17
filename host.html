@@ -17,6 +17,8 @@
 const HK = "xq26host";
 let CFG = { rounds: [] }, unlocked = false;
 let S = JSON.parse(localStorage.getItem(HK) || "null");
+if (S && (S.room !== ROOM || !S.sid)) S = null;   // state from an older version: start afresh
+const INST = rid(6), BOOT = Date.now(); let passive = false;
 let mq = null, online = false, view = "stage", markRid = null, markMode = "q", addForm = false, resetArm = false;
 const $ = id => document.getElementById(id);
 const save = () => localStorage.setItem(HK, JSON.stringify(S));
@@ -68,9 +70,9 @@ function board() { return Object.keys(S.teams).map(tid => [tid, S.teams[tid].nam
 
 // ---------- messaging ----------
 function pubState() {
-  if (!mq || !S) return;
+  if (!mq || !S || passive) return;
   const c = S.cur, r = round(c.rid), teams = {}; for (const t in S.teams) teams[t] = S.teams[t].name;
-  const st = { phase: c.phase, teams, ts: Date.now() };
+  const st = { phase: c.phase, teams, ts: Date.now(), sid: S.sid, inst: INST, boot: BOOT };
   if (r && (c.phase === "seq" || c.phase === "sheet")) {
     st.rid = r.id; st.title = r.title;
     if (c.phase === "seq") { st.q = c.q; st.nq = r.n; st.stage = c.stage;
@@ -81,6 +83,11 @@ function pubState() {
   mq.pub(base() + "/state", st, true);
 }
 function onMsg(topic, m) {
+  if (topic === base() + "/state") {   // another host screen opened later takes over; this one stands down
+    if (m && m.inst && m.inst !== INST && m.boot > BOOT && !passive) { passive = true; $("bar").insertAdjacentHTML("beforebegin", '<div style="background:#c8102e;padding:.6em 1em;font-weight:700">Another host screen was opened more recently and has taken over. Close that one and reload this page to use this screen.</div>'); }
+    return;
+  }
+  if (passive) return;
   const tid = topic.split("/").pop(); if (!m || !/^[A-Z0-9]{8}$/.test(tid)) return;
   const c = S.cur; let isNew = false;
   if (!S.teams[tid] && m.name) { S.teams[tid] = { name: String(m.name).slice(0, 30) }; isNew = true; }
@@ -119,10 +126,10 @@ async function boot() {
     $("stage").innerHTML = "<h1>Finding a connection…</h1>";
     const bi = await probe(0);
     if (bi < 0) { $("stage").innerHTML = "<h1>No connection</h1><p>None of the message servers could be reached from this network. Try a phone hotspot, then reload.</p>"; return; }
-    S = { room: rid(5) + bi, bi, teams: {}, adhoc: [], seq: {}, sheet: {}, prog: {}, cur: { phase: "lobby" } }; save();
+    S = { room: ROOM, sid: rid(6), bi, teams: {}, adhoc: [], seq: {}, sheet: {}, prog: {}, cur: { phase: "lobby" } }; save();
   }
   mq = new MiniMQTT(BROKERS[S.bi], { onStatus: on => { online = on; renderBar(); }, onConnect: pubState, onMessage: onMsg });
-  mq.sub(base() + "/up/+");
+  mq.sub(base() + "/up/+"); mq.sub(base() + "/state");
   setInterval(pubState, 8000);
   render();
 }
@@ -151,7 +158,7 @@ function render() { renderBar(); renderStage(); }
 function renderBar() {
   if (!S) return;
   const c = S.cur;
-  let h = `<span><span class="dot ${online ? "on" : ""}"></span>${online ? "Live" : "Reconnecting"}</span><span>Code <b class="gold">${S.room}</b></span><span>Teams <b>${Object.keys(S.teams).length}</b></span>`;
+  let h = `<span><span class="dot ${online ? "on" : ""}"></span>${online ? "Live" : "Reconnecting"}</span><span>Teams <b>${Object.keys(S.teams).length}</b></span>`;
   h += `<button class="${c.phase === "lobby" && view === "stage" ? "" : "ghost"}" data-go="lobby">Lobby</button>`;
   for (const r of rounds()) h += `<button class="${c.rid === r.id && view === "stage" ? "" : "ghost"}" data-go="r:${esc(r.id)}">${esc(r.title)}</button>`;
   h += `<button class="ghost" data-act="add">+ Round</button><span class="sp"></span>`;
@@ -165,7 +172,7 @@ $("bar").onclick = e => {
   if (b.dataset.go) { const g = b.dataset.go; g.startsWith("r:") ? go("round", g.slice(2)) : go(g); }
   else if (b.dataset.act === "mark") { view = view === "mark" ? "stage" : "mark"; render(); }
   else if (b.dataset.act === "add") { addForm = true; view = "stage"; render(); }
-  else if (b.dataset.act === "reset") { if (resetArm) { mq.pub(base() + "/state", { phase: "lobby", teams: {}, ended: true }, true); localStorage.removeItem(HK); location.reload(); } else { resetArm = true; renderBar(); } }
+  else if (b.dataset.act === "reset") { if (resetArm) { mq.pub(base() + "/state", { phase: "lobby", teams: {}, ended: true, ts: Date.now() }, true); localStorage.removeItem(HK); location.reload(); } else { resetArm = true; renderBar(); } }
 };
 function counts() {
   const c = S.cur, n = Object.keys(S.teams).length;
@@ -185,8 +192,8 @@ function renderStage() {
   }
   if (view === "mark") return renderMark(st);
   if (c.phase === "lobby") {
-    const url = joinBase + "?r=" + S.room, svg = window.qrcode ? qrSvg(url) : "";
-    st.innerHTML = `<h1>🎄 Christmas Quiz</h1><div class="join">${svg ? `<div class="qr">${svg}</div>` : ""}<div><p>One phone per team. Scan, or go to</p><p><b>${esc(joinBase.replace(/^https?:\/\//, ""))}</b></p><p>and enter code</p><div class="code">${S.room}</div></div></div>
+    const url = joinBase, svg = window.qrcode ? qrSvg(url) : "";
+    st.innerHTML = `<h1>🎄 Christmas Quiz</h1><div class="join">${svg ? `<div class="qr">${svg}</div>` : ""}<div><p>One phone per team. Scan, or go to</p><div class="code" style="font-size:1.7em;letter-spacing:0">${esc(joinBase.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</div><p>and enter your team name.</p></div></div>
       <p style="margin-top:1.2em">${Object.values(S.teams).map(t => `<span class="chip">${esc(t.name)}</span>`).join("") || '<span class="muted">Waiting for teams…</span>'}</p>
       ${unlocked ? "" : '<p class="no">Question file not unlocked: open this page from the saved host link. Answer sheet rounds added with "+ Round" still work.</p>'}`;
     return;

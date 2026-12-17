@@ -16,30 +16,20 @@
 </div>
 <script src="common.js"></script>
 <script>
-const P = new URLSearchParams(location.search);
-let code = (P.get("r") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-let me = null, mq = null, st = null, joined = false;
+const code = ROOM;
+let me = null, mq = null, st = null, joined = false, bestTs = 0;
+const clients = [];
 const pending = {};          // mid -> message awaiting acknowledgement
-let seqAck = {};             // "rid:q" -> {text, stage}
+let seqAck = {};             // "rid:q" -> {text, stage, btext}
 let sheetSaved = {};         // rid -> true when the host has the latest save
 const app = document.getElementById("app");
 const LS = k => "xq26:" + code + ":" + k;
 
 function start() {
-  if (!code || code.length < 5) return renderCode();
   me = JSON.parse(localStorage.getItem(LS("me")) || "null");
   seqAck = JSON.parse(localStorage.getItem(LS("seq")) || "{}");
   if (!me) return renderJoin();
   connect();
-}
-function renderCode() {
-  app.innerHTML = `<h3>Enter the quiz code</h3><p class="muted">It is on the big screen.</p>
-    <input type="text" id="c" autocapitalize="characters" autocomplete="off" maxlength="8" placeholder="CODE">
-    <p><button id="go">Continue</button></p>`;
-  document.getElementById("go").onclick = () => {
-    const v = document.getElementById("c").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (v.length >= 5) { location.search = "?r=" + v; }
-  };
 }
 function renderJoin() {
   app.innerHTML = `<h3>Team name</h3><p class="muted">One phone per team.</p>
@@ -53,22 +43,36 @@ function renderJoin() {
     connect();
   };
 }
+function newSession(sid) {   // a fresh quiz from the host: forget answers from any earlier one, keep the team name
+  if (localStorage.getItem(LS("sid")) === sid) return;
+  for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith(LS("sheet:"))) localStorage.removeItem(k); }
+  seqAck = {}; sheetSaved = {}; localStorage.setItem(LS("seq"), "{}"); localStorage.setItem(LS("sid"), sid);
+  for (const k in pending) delete pending[k];
+}
 function connect() {
   document.getElementById("who").textContent = me.name;
-  const bi = Math.min(BROKERS.length - 1, parseInt(code.slice(-1), 10) || 0);
   const base = TOPIC(code);
   app.innerHTML = `<p class="big">Connecting…</p>`;
-  mq = new MiniMQTT(BROKERS[bi], {
-    onStatus: on => { document.getElementById("dot").className = "dot" + (on ? " on" : ""); },
-    onConnect: () => { hello(); flush(); },
-    onMessage: (t, m) => {
-      if (t === base + "/state") { st = m; joined = !!(m.teams && m.teams[me.id]); if (!joined) hello(); render(); }
-      else if (t === base + "/dn/" + me.id) onAck(m);
-    }
+  // The host may be on any of the message servers: listen on all, follow the one with the newest quiz state.
+  BROKERS.forEach((url, i) => {
+    const c = new MiniMQTT(url, {
+      onStatus: () => { document.getElementById("dot").className = "dot" + (mq && mq.connected ? " on" : ""); },
+      onConnect: () => { if (c === mq) { hello(); flush(); } },
+      onMessage: (t, m) => {
+        if (t === base + "/state") {
+          if (m.ended || !m.ts || !m.sid) return;
+          if (c !== mq && m.ts <= bestTs) return;
+          bestTs = Math.max(bestTs, m.ts);
+          if (c !== mq) { mq = c; document.getElementById("dot").className = "dot on"; }
+          newSession(m.sid);
+          st = m; joined = !!(m.teams && m.teams[me.id]); if (!joined) hello(); render();
+        } else if (c === mq && t === base + "/dn/" + me.id) onAck(m);
+      }
+    });
+    c.sub(base + "/state"); c.sub(base + "/dn/" + me.id); clients.push(c);
   });
-  mq.sub(base + "/state"); mq.sub(base + "/dn/" + me.id);
   setInterval(() => { if (!joined) hello(); flush(); }, 3000);
-  setTimeout(() => { if (!st) app.innerHTML = `<p class="big">Waiting for the quiz host…</p><p class="muted">Code ${esc(code)}. If this does not change, check the code or try mobile data.</p>`; }, 5000);
+  setTimeout(() => { if (!st) app.innerHTML = `<p class="big">Waiting for the quiz host…</p><p class="muted">This page will change when the quiz opens. If it does not, try mobile data.</p>`; }, 5000);
 }
 function hello() { if (mq) mq.pub(TOPIC(code) + "/up/" + me.id, { k: "hello", name: me.name }); }
 function send(msg) { msg.mid = rid(6); msg.name = me.name; pending[msg.mid] = msg; flush(); }
