@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Christmas Quiz: host</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" onerror="void 0"></script>
 </head>
 <body>
 <div id="bar"></div>
 <div id="stage"></div>
 <div id="ctrl" class="ctrl"></div>
-<script src="common.js?v=5"></script>
+<script src="common.js?v=6"></script>
 <script>
-const HK = "xq26host";
+const HK = "xq26host:" + ROOM;
 let CFG = { rounds: [] }, unlocked = false;
 let S = JSON.parse(localStorage.getItem(HK) || "null");
 if (S && (S.room !== ROOM || !S.sid)) S = null;   // state from an older version: start afresh
@@ -77,7 +77,7 @@ function pubState() {
     st.rid = r.id; st.title = r.title;
     if (c.phase === "seq") { st.q = c.q; st.nq = r.n; st.stage = c.stage;
       if (c.stage >= 4) { st.res = {}; for (const t in S.teams) st.res[t] = seqPts(r, c.q, t); st.answer = r.cfg.questions[c.q].items.join("; ") + ". " + r.cfg.questions[c.q].link; } }
-    else { st.n = r.n; st.open = !!c.open; }
+    else { st.n = r.n; st.open = !!c.open; if (r.cfg && r.cfg.choices) st.choices = r.cfg.choices; }
   }
   if (c.phase === "board") st.board = board();
   mq.pub(base() + "/state", st, true);
@@ -205,7 +205,7 @@ function renderStage() {
   }
   const r = round(c.rid); if (!r) return go("lobby");
   if (c.phase === "sheet") {
-    st.innerHTML = `<p class="muted">Round</p><h1>${esc(r.title)}</h1><p>${r.n} answers. Type them on your phone and press <b class="gold">Save answers</b>.</p><p class="gold" id="saved"></p><h2>${c.open ? "" : "Round closed 🔒"}</h2>`;
+    st.innerHTML = `<p class="muted">Round</p><h1>${esc(r.title)}</h1><p>${r.cfg && r.cfg.choices ? r.n + " questions. On your phone, tap " + esc(r.cfg.choices.join(", ")) + " and lock in each answer." : r.n + ' answers. Type them on your phone and press <b class="gold">Save answers</b>.'}</p><p class="gold" id="saved"></p><h2>${c.open ? "" : "Round closed 🔒"}</h2>`;
     setCtrl(`<button data-adv>${c.open ? "Close round" : "Reopen round"}</button>`);
     counts(); return;
   }

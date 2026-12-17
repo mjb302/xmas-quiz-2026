@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Christmas Quiz</title>
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <div class="wrap">
@@ -14,7 +14,7 @@
   </div>
   <div id="app" class="card"></div>
 </div>
-<script src="common.js?v=5"></script>
+<script src="common.js?v=6"></script>
 <script>
 const code = ROOM;
 let me = null, mq = null, st = null, joined = false, bestTs = 0;
@@ -46,7 +46,7 @@ function renderJoin() {
 function newSession(sid) {   // a fresh quiz from the host: forget answers from any earlier one, keep the team name
   if (localStorage.getItem(LS("sid")) === sid) return;
   for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith(LS("sheet:"))) localStorage.removeItem(k); }
-  seqAck = {}; sheetSaved = {}; localStorage.setItem(LS("seq"), "{}"); localStorage.setItem(LS("sid"), sid);
+  seqAck = {}; sheetSaved = {}; for (const k in choiceSel) delete choiceSel[k]; localStorage.setItem(LS("seq"), "{}"); localStorage.setItem(LS("sid"), sid);
   for (const k in pending) delete pending[k];
 }
 function connect() {
@@ -130,7 +130,32 @@ function renderSeq(s) {
     document.getElementById(btnId).onclick = () => { const v = inp.value.trim(); if (!v) return; send({ k: "seq", kind, rid: s.rid, q: s.q, text: v.slice(0, 80) }); render(); }; };
   wire("ans", "lock", "item"); wire("bon", "block", "bonus");
 }
+const choiceSel = {};
+function renderChoice(s) {
+  const dk = LS("sheet:" + s.rid), locked = JSON.parse(localStorage.getItem(dk) || "[]");
+  const sel = choiceSel[s.rid] = choiceSel[s.rid] || [];
+  const key = "ch" + s.rid + (s.open ? "o" : "c") + JSON.stringify(locked) + JSON.stringify(sel) + sheetSaved[s.rid];
+  if (key === lastKey) return; lastKey = key;
+  let h = `<p class="muted">Round</p><p class="big">${esc(s.title)}</p>`, done = 0;
+  for (let i = 0; i < s.n; i++) {
+    h += `<div class="qrow"><span>${i + 1}</span><div class="row" style="flex-wrap:wrap">`;
+    if (locked[i]) { done++; h += `<b class="gold big">${esc(locked[i])}</b> <span class="muted">locked in 🔒</span>`; }
+    else if (!s.open) h += `<span class="muted">no answer</span>`;
+    else h += s.choices.map(c => `<button class="${sel[i] === c ? "" : "ghost"}" data-c="${esc(c)}" data-i="${i}" style="min-width:3em">${esc(c)}</button>`).join("") + `<button class="red" data-l="${i}" ${sel[i] ? "" : "disabled"}>Lock in</button>`;
+    h += `</div></div>`;
+  }
+  const v = sheetSaved[s.rid];
+  h += `<p class="muted">${done} of ${s.n} locked in${done ? (v === true ? " and received ✓" : v === "closed" ? "; too late: round closed" : "; sending…") : ""}. ${s.open ? "A locked answer cannot be changed." : "Round closed 🔒"}</p>`;
+  app.innerHTML = h;
+  app.querySelectorAll("[data-c]").forEach(b => b.onclick = () => { sel[+b.dataset.i] = b.dataset.c; render(); });
+  app.querySelectorAll("[data-l]").forEach(b => b.onclick = () => {
+    const i = +b.dataset.l; if (!sel[i]) return; locked[i] = sel[i]; localStorage.setItem(dk, JSON.stringify(locked));
+    const a = []; for (let k = 0; k < s.n; k++) a.push(locked[k] || "");
+    sheetSaved[s.rid] = "sending"; send({ k: "sheet", rid: s.rid, a }); render();
+  });
+}
 function renderSheet(s) {
+  if (s.choices) return renderChoice(s);
   const dk = LS("sheet:" + s.rid);
   const draft = JSON.parse(localStorage.getItem(dk) || "[]");
   const key = "sh" + s.rid + (s.open ? "o" : "c");

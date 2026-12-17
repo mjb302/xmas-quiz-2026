@@ -4,7 +4,7 @@ const BROKERS = [
   "wss://broker.hivemq.com:8884/mqtt",
   "wss://test.mosquitto.org:8081/mqtt"
 ];
-const ROOM = "DMEXMAS";
+const ROOM = (new URLSearchParams(location.search).get("room") || "DMEXMAS").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12) || "DMEXMAS";   // ?room=NAME gives a separate practice room
 const TOPIC = room => "xq26/" + room;
 const te = new TextEncoder(), td = new TextDecoder();
 function mstr(s) { const b = te.encode(s), o = new Uint8Array(b.length + 2); o[0] = b.length >> 8; o[1] = b.length & 255; o.set(b, 2); return o; }
