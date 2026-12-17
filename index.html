@@ -75,7 +75,7 @@ function send(msg) { msg.mid = rid(6); msg.name = me.name; pending[msg.mid] = ms
 function flush() { if (!mq) return; for (const k in pending) mq.pub(TOPIC(code) + "/up/" + me.id, pending[k]); }
 function onAck(m) {
   if (m.mid) delete pending[m.mid];
-  if (m.k === "seq") { seqAck[m.rid + ":" + m.q] = { text: m.text, stage: m.stage, late: !!m.late }; localStorage.setItem(LS("seq"), JSON.stringify(seqAck)); }
+  if (m.k === "seq") { seqAck[m.rid + ":" + m.q] = { text: m.text, stage: m.stage, btext: m.btext }; localStorage.setItem(LS("seq"), JSON.stringify(seqAck)); }
   if (m.k === "sheet") { sheetSaved[m.rid] = m.closed ? "closed" : true; }
   render();
 }
@@ -98,28 +98,33 @@ function render() {
   if (s.phase === "sheet") return renderSheet(s);
 }
 function ord(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+const typed = {};
 function renderSeq(s) {
-  const key = s.rid + ":" + s.q, a = seqAck[key];
+  const key = s.rid + ":" + s.q, a = seqAck[key] || {};
+  const busy = kind => Object.values(pending).some(m => m.k === "seq" && m.kind === kind && m.rid === s.rid && m.q === s.q);
+  const rk = [key, s.stage, a.text, a.stage, a.btext, busy("item"), busy("bonus"), s.stage >= 4 ? JSON.stringify(s.res && s.res[me.id]) : ""].join("|");
+  if (rk === lastKey) return; lastKey = rk;
   const head = `<p class="muted">${esc(s.title)}: question ${s.q + 1} of ${s.nq}</p>`;
-  if (s.stage === 0) { lastKey = "w" + key; app.innerHTML = head + `<p class="big">Get ready…</p><p class="muted">Three clues will appear one at a time. What comes fourth? One answer only.</p>`; return; }
+  if (s.stage === 0) { app.innerHTML = head + `<p class="big">Get ready…</p><p class="muted">Name the next item early for more points. One go only. Bonus for naming the sequence.</p>`; return; }
   if (s.stage >= 4) {
-    lastKey = "r" + key;
-    const pts = s.res ? s.res[me.id] : undefined;
-    app.innerHTML = head + (a && !a.late ? `<p>You said: <b>${esc(a.text)}</b> (after clue ${a.stage})</p>` : `<p class="muted">No answer locked in.</p>`) +
-      (pts > 0 ? `<p class="big ok">Correct! +${pts} 🎉</p>` : `<p class="big no">No points this time</p>`) + `<p class="muted">Answer: ${esc(s.answer || "")}</p>`;
+    const pts = s.res ? s.res[me.id] : 0;
+    app.innerHTML = head + (a.text ? `<p>You said the ${ORD[a.stage - 1]} was: <b>${esc(a.text)}</b></p>` : `<p class="muted">No answer locked in.</p>`) + (a.btext ? `<p>Sequence: <b>${esc(a.btext)}</b></p>` : "") +
+      (pts > 0 ? `<p class="big ok">+${pts} points 🎉</p>` : `<p class="big no">No points this time</p>`) + `<p class="muted">${esc(s.answer || "")}</p>`;
     return;
   }
-  if (a && !a.late) { lastKey = "l" + key; app.innerHTML = head + `<p class="big">Locked in 🔒</p><p><b>${esc(a.text)}</b></p><p class="muted">After clue ${a.stage}: worth ${SEQ_POINTS[a.stage - 1]} points if right.</p>`; return; }
-  const sending = Object.values(pending).some(m => m.k === "seq" && m.rid === s.rid && m.q === s.q);
-  if (sending) { app.innerHTML = head + `<p class="big">Sending…</p>`; lastKey = "s" + key; return; }
-  // keep typed text when the clue count changes
-  const cur = document.getElementById("ans"); const typed = cur && lastKey === "i" + key ? cur.value : "";
-  lastKey = "i" + key;
-  app.innerHTML = head + `<p class="big">Clue ${s.stage} of 3 showing: <b class="gold">${SEQ_POINTS[s.stage - 1]} points</b></p>
-    <input type="text" id="ans" maxlength="80" autocomplete="off" placeholder="What comes fourth?">
-    <p><button id="lock" class="red">Lock in answer</button></p><p class="muted">You cannot change it once locked. Wrong answers score nothing.</p>`;
-  const inp = document.getElementById("ans"); inp.value = typed;
-  document.getElementById("lock").onclick = () => { const v = inp.value.trim(); if (!v) return; send({ k: "seq", rid: s.rid, q: s.q, text: v.slice(0, 80) }); render(); };
+  const o = ORD[s.stage - 1], p = SEQ_POINTS[s.stage - 1];
+  let h = head;
+  if (a.text) h += `<p class="big">Locked in 🔒</p><p>The ${ORD[a.stage - 1]} is: <b>${esc(a.text)}</b></p><p class="muted">Worth ${SEQ_POINTS[a.stage - 1]} points if right.</p>`;
+  else if (busy("item")) h += `<p class="big">Sending…</p>`;
+  else h += `<p class="big">What comes <b class="gold">${o}</b>? <b class="gold">${p} points</b></p><input type="text" id="ans" maxlength="80" autocomplete="off" placeholder="The ${o} in the sequence"><p><button id="lock" class="red">Lock in</button></p><p class="muted">One go only. Lock in now and you are out of the later stages; wait and it is worth less.</p>`;
+  h += `<hr style="opacity:.25;margin:1.2em 0">`;
+  if (a.btext) h += `<p>Bonus locked 🔒: <b>${esc(a.btext)}</b></p>`;
+  else if (busy("bonus")) h += `<p>Sending bonus…</p>`;
+  else h += `<p><b>Bonus +${SEQ_BONUS}:</b> name the sequence</p><input type="text" id="bon" maxlength="80" autocomplete="off" placeholder="What is the sequence?"><p><button id="block">Lock in bonus</button></p>`;
+  app.innerHTML = h;
+  const wire = (inpId, btnId, kind) => { const inp = document.getElementById(inpId); if (!inp) return; const tk = key + kind; inp.value = typed[tk] || ""; inp.oninput = () => { typed[tk] = inp.value; };
+    document.getElementById(btnId).onclick = () => { const v = inp.value.trim(); if (!v) return; send({ k: "seq", kind, rid: s.rid, q: s.q, text: v.slice(0, 80) }); render(); }; };
+  wire("ans", "lock", "item"); wire("bon", "block", "bonus");
 }
 function renderSheet(s) {
   const dk = LS("sheet:" + s.rid);

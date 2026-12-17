@@ -70,3 +70,5 @@ class MiniMQTT {
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function rid(n) { const a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let s = ""; const r = crypto.getRandomValues(new Uint8Array(n)); for (let i = 0; i < n; i++) s += a[r[i] % a.length]; return s; }
 const SEQ_POINTS = [5, 3, 2];
+const SEQ_BONUS = 2;
+const ORD = ["second", "third", "fourth"];

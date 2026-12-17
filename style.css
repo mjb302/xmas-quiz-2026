@@ -42,7 +42,7 @@ input[type=text]{font:inherit;width:100%;padding:.7em .8em;border-radius:10px;bo
 table{border-collapse:collapse;width:100%}
 th,td{padding:.35em .55em;border-bottom:1px solid rgba(255,255,255,.15);text-align:left;vertical-align:top}
 td.m{cursor:pointer;font-size:.8em}
-td.m.y{background:rgba(57,217,138,.28)}td.m.n{background:rgba(200,16,46,.3)}
+.m.y{background:rgba(57,217,138,.28)}.m.n{background:rgba(200,16,46,.3)}
 td.num,th.num{text-align:right}
 .board td{font-size:1.25em}.board tr:first-child td{font-size:1.6em;color:var(--gold);font-weight:800}
 .ctrl{position:fixed;left:0;right:0;bottom:0;display:flex;gap:.6em;justify-content:center;padding:.6em;background:rgba(0,0,0,.45)}
