@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christmas Quiz</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="row" style="justify-content:space-between;margin-bottom:.8em">
+    <h2 style="margin:0">🎄 Christmas Quiz</h2>
+    <div class="muted" style="font-size:.85em"><span id="dot" class="dot"></span><span id="who"></span></div>
+  </div>
+  <div id="app" class="card"></div>
+</div>
+<script src="common.js"></script>
+<script>
+const P = new URLSearchParams(location.search);
+let code = (P.get("r") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+let me = null, mq = null, st = null, joined = false;
+const pending = {};          // mid -> message awaiting acknowledgement
+let seqAck = {};             // "rid:q" -> {text, stage}
+let sheetSaved = {};         // rid -> true when the host has the latest save
+const app = document.getElementById("app");
+const LS = k => "xq26:" + code + ":" + k;
+
+function start() {
+  if (!code || code.length < 5) return renderCode();
+  me = JSON.parse(localStorage.getItem(LS("me")) || "null");
+  seqAck = JSON.parse(localStorage.getItem(LS("seq")) || "{}");
+  if (!me) return renderJoin();
+  connect();
+}
+function renderCode() {
+  app.innerHTML = `<h3>Enter the quiz code</h3><p class="muted">It is on the big screen.</p>
+    <input type="text" id="c" autocapitalize="characters" autocomplete="off" maxlength="8" placeholder="CODE">
+    <p><button id="go">Continue</button></p>`;
+  document.getElementById("go").onclick = () => {
+    const v = document.getElementById("c").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (v.length >= 5) { location.search = "?r=" + v; }
+  };
+}
+function renderJoin() {
+  app.innerHTML = `<h3>Team name</h3><p class="muted">One phone per team.</p>
+    <input type="text" id="n" maxlength="30" autocomplete="off" placeholder="e.g. The Wise Men">
+    <p><button id="go">Join the quiz</button></p>`;
+  document.getElementById("go").onclick = () => {
+    const v = document.getElementById("n").value.trim().slice(0, 30);
+    if (!v) return;
+    me = { id: rid(8), name: v };
+    localStorage.setItem(LS("me"), JSON.stringify(me));
+    connect();
+  };
+}
+function connect() {
+  document.getElementById("who").textContent = me.name;
+  const bi = Math.min(BROKERS.length - 1, parseInt(code.slice(-1), 10) || 0);
+  const base = TOPIC(code);
+  app.innerHTML = `<p class="big">Connecting…</p>`;
+  mq = new MiniMQTT(BROKERS[bi], {
+    onStatus: on => { document.getElementById("dot").className = "dot" + (on ? " on" : ""); },
+    onConnect: () => { hello(); flush(); },
+    onMessage: (t, m) => {
+      if (t === base + "/state") { st = m; joined = !!(m.teams && m.teams[me.id]); if (!joined) hello(); render(); }
+      else if (t === base + "/dn/" + me.id) onAck(m);
+    }
+  });
+  mq.sub(base + "/state"); mq.sub(base + "/dn/" + me.id);
+  setInterval(() => { if (!joined) hello(); flush(); }, 3000);
+  setTimeout(() => { if (!st) app.innerHTML = `<p class="big">Waiting for the quiz host…</p><p class="muted">Code ${esc(code)}. If this does not change, check the code or try mobile data.</p>`; }, 5000);
+}
+function hello() { if (mq) mq.pub(TOPIC(code) + "/up/" + me.id, { k: "hello", name: me.name }); }
+function send(msg) { msg.mid = rid(6); msg.name = me.name; pending[msg.mid] = msg; flush(); }
+function flush() { if (!mq) return; for (const k in pending) mq.pub(TOPIC(code) + "/up/" + me.id, pending[k]); }
+function onAck(m) {
+  if (m.mid) delete pending[m.mid];
+  if (m.k === "seq") { seqAck[m.rid + ":" + m.q] = { text: m.text, stage: m.stage, late: !!m.late }; localStorage.setItem(LS("seq"), JSON.stringify(seqAck)); }
+  if (m.k === "sheet") { sheetSaved[m.rid] = m.closed ? "closed" : true; }
+  render();
+}
+let lastKey = "";
+function render() {
+  if (!st) return;
+  const s = st;
+  if (s.phase === "lobby" || !s.phase) {
+    lastKey = "lobby";
+    app.innerHTML = `<p class="big">${joined ? "You are in! 🎅" : "Joining…"}</p><p>Team <b class="gold">${esc(me.name)}</b></p><p class="muted">Watch the big screen; this page will change when a round starts.</p>`;
+    return;
+  }
+  if (s.phase === "board") {
+    lastKey = "board";
+    const b = s.board || []; const i = b.findIndex(r => r[0] === me.id);
+    app.innerHTML = `<p class="big">Scores 🏆</p>` + (i >= 0 ? `<p>You are <b class="gold">${ord(i + 1)}</b> of ${b.length} with <b class="gold">${b[i][2]}</b> points.</p>` : `<p class="muted">See the big screen.</p>`);
+    return;
+  }
+  if (s.phase === "seq") return renderSeq(s);
+  if (s.phase === "sheet") return renderSheet(s);
+}
+function ord(n) { const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
+function renderSeq(s) {
+  const key = s.rid + ":" + s.q, a = seqAck[key];
+  const head = `<p class="muted">${esc(s.title)}: question ${s.q + 1} of ${s.nq}</p>`;
+  if (s.stage === 0) { lastKey = "w" + key; app.innerHTML = head + `<p class="big">Get ready…</p><p class="muted">Three clues will appear one at a time. What comes fourth? One answer only.</p>`; return; }
+  if (s.stage >= 4) {
+    lastKey = "r" + key;
+    const pts = s.res ? s.res[me.id] : undefined;
+    app.innerHTML = head + (a && !a.late ? `<p>You said: <b>${esc(a.text)}</b> (after clue ${a.stage})</p>` : `<p class="muted">No answer locked in.</p>`) +
+      (pts > 0 ? `<p class="big ok">Correct! +${pts} 🎉</p>` : `<p class="big no">No points this time</p>`) + `<p class="muted">Answer: ${esc(s.answer || "")}</p>`;
+    return;
+  }
+  if (a && !a.late) { lastKey = "l" + key; app.innerHTML = head + `<p class="big">Locked in 🔒</p><p><b>${esc(a.text)}</b></p><p class="muted">After clue ${a.stage}: worth ${SEQ_POINTS[a.stage - 1]} points if right.</p>`; return; }
+  const sending = Object.values(pending).some(m => m.k === "seq" && m.rid === s.rid && m.q === s.q);
+  if (sending) { app.innerHTML = head + `<p class="big">Sending…</p>`; lastKey = "s" + key; return; }
+  // keep typed text when the clue count changes
+  const cur = document.getElementById("ans"); const typed = cur && lastKey === "i" + key ? cur.value : "";
+  lastKey = "i" + key;
+  app.innerHTML = head + `<p class="big">Clue ${s.stage} of 3 showing: <b class="gold">${SEQ_POINTS[s.stage - 1]} points</b></p>
+    <input type="text" id="ans" maxlength="80" autocomplete="off" placeholder="What comes fourth?">
+    <p><button id="lock" class="red">Lock in answer</button></p><p class="muted">You cannot change it once locked. Wrong answers score nothing.</p>`;
+  const inp = document.getElementById("ans"); inp.value = typed;
+  document.getElementById("lock").onclick = () => { const v = inp.value.trim(); if (!v) return; send({ k: "seq", rid: s.rid, q: s.q, text: v.slice(0, 80) }); render(); };
+}
+function renderSheet(s) {
+  const dk = LS("sheet:" + s.rid);
+  const draft = JSON.parse(localStorage.getItem(dk) || "[]");
+  const key = "sh" + s.rid + (s.open ? "o" : "c");
+  if (lastKey !== key) {
+    lastKey = key;
+    let h = `<p class="muted">Round</p><p class="big">${esc(s.title)}</p>`;
+    for (let i = 0; i < s.n; i++) h += `<div class="qrow"><span>${i + 1}</span><input type="text" data-i="${i}" maxlength="60" autocomplete="off" ${s.open ? "" : "disabled"}></div>`;
+    h += s.open ? `<p><button id="save" class="red">Save answers</button> <span id="sv" class="muted"></span></p><p class="muted">You can change and save again until the round closes.</p>` : `<p class="big">Round closed 🔒</p>`;
+    app.innerHTML = h;
+    app.querySelectorAll("input[data-i]").forEach(el => {
+      el.value = draft[+el.dataset.i] || "";
+      el.oninput = () => { draft[+el.dataset.i] = el.value; localStorage.setItem(dk, JSON.stringify(draft)); sheetSaved[s.rid] = false; note(s); };
+    });
+    const b = document.getElementById("save");
+    if (b) b.onclick = () => { const a = []; for (let i = 0; i < s.n; i++) a.push((draft[i] || "").trim().slice(0, 60)); send({ k: "sheet", rid: s.rid, a }); sheetSaved[s.rid] = "sending"; note(s); };
+  }
+  note(s);
+}
+function note(s) { const el = document.getElementById("sv"); if (!el) return; const v = sheetSaved[s.rid]; el.textContent = v === true ? "Saved ✓" : v === "sending" ? "Saving…" : v === "closed" ? "Too late: round closed" : "Not saved yet"; }
+start();
+</script>
+</body>
+</html>

@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Christmas Quiz: host</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" onerror="void 0"></script>
+</head>
+<body>
+<div id="bar"></div>
+<div id="stage"></div>
+<div id="ctrl" class="ctrl"></div>
+<script src="common.js"></script>
+<script>
+const HK = "xq26host";
+let CFG = { rounds: [] }, unlocked = false;
+let S = JSON.parse(localStorage.getItem(HK) || "null");
+let mq = null, online = false, view = "stage", markRid = null, addForm = false, resetArm = false;
+const $ = id => document.getElementById(id);
+const save = () => localStorage.setItem(HK, JSON.stringify(S));
+const base = () => TOPIC(S.room);
+const joinBase = location.origin + location.pathname.replace(/[^/]*$/, "");
+
+// ---------- question file ----------
+function b64(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); const bin = atob(s); const o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; }
+async function loadCfg() {
+  const k = (location.hash.match(/k=([A-Za-z0-9_-]+)/) || [])[1];
+  if (!k) return;
+  try {
+    const f = await (await fetch("quiz.enc.json?" + Date.now())).json();
+    const key = await crypto.subtle.importKey("raw", b64(k), "AES-GCM", false, ["decrypt"]);
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(f.iv) }, key, b64(f.ct));
+    CFG = JSON.parse(new TextDecoder().decode(pt)); unlocked = true;
+  } catch (e) { console.error("Could not unlock the question file", e); }
+}
+function rounds() {
+  const a = CFG.rounds.map(r => ({ id: r.id, type: r.type, title: r.title, n: r.type === "seq" ? r.questions.length : r.n, cfg: r }));
+  return a.concat((S.adhoc || []).map(r => ({ id: r.id, type: "sheet", title: r.title, n: r.n, cfg: null })));
+}
+const round = id => rounds().find(r => r.id === id);
+
+// ---------- marking ----------
+function norm(s) { return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim(); }
+function lev(a, b) { const m = a.length, n = b.length; if (Math.abs(m - n) > 2) return 9; let p = []; for (let j = 0; j <= n; j++) p[j] = j;
+  for (let i = 1; i <= m; i++) { const c = [i]; for (let j = 1; j <= n; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = c; } return p[n]; }
+function hasWord(text, toks, kw) {
+  kw = norm(kw); if (!kw) return true;
+  if ((" " + text + " ").includes(kw.length <= 2 ? " " + kw + " " : kw)) return true;
+  if (kw.includes(" ")) return false;
+  const tol = kw.length >= 8 ? 2 : kw.length >= 5 ? 1 : 0;
+  return tol > 0 && toks.some(t => lev(t, kw) <= tol);
+}
+function auto(text, accept) {
+  if (!accept) return false;
+  const t = norm(text); if (!t) return false; const toks = t.split(" ");
+  return accept.some(alt => (Array.isArray(alt) ? alt : [alt]).every(k => hasWord(t, toks, k)));
+}
+const okOf = (rec, accept) => !rec ? false : rec.man !== undefined ? rec.man : auto(rec.text, accept);
+function seqRec(rid, q, tid) { return ((S.seq[rid] || {})[q] || {})[tid]; }
+function seqPts(r, q, tid) { const rec = seqRec(r.id, q, tid); if (!rec) return 0; return okOf(rec, r.cfg && r.cfg.questions[q].accept) ? SEQ_POINTS[rec.stage - 1] : 0; }
+function sheetOk(r, tid, i) { const t = (S.sheet[r.id] || {})[tid]; if (!t) return false; const man = (t.man || {})[i]; return man !== undefined ? man : auto(t.a[i], r.cfg && r.cfg.answers && r.cfg.answers[i]); }
+function roundPts(r, tid) { let p = 0; for (let i = 0; i < r.n; i++) p += r.type === "seq" ? seqPts(r, i, tid) : (sheetOk(r, tid, i) ? 1 : 0); return p; }
+function board() { return Object.keys(S.teams).map(tid => [tid, S.teams[tid].name, rounds().reduce((a, r) => a + roundPts(r, tid), 0)]).sort((a, b) => b[2] - a[2] || a[1].localeCompare(b[1])); }
+
+// ---------- messaging ----------
+function pubState() {
+  if (!mq || !S) return;
+  const c = S.cur, r = round(c.rid), teams = {}; for (const t in S.teams) teams[t] = S.teams[t].name;
+  const st = { phase: c.phase, teams, ts: Date.now() };
+  if (r && (c.phase === "seq" || c.phase === "sheet")) {
+    st.rid = r.id; st.title = r.title;
+    if (c.phase === "seq") { st.q = c.q; st.nq = r.n; st.stage = c.stage;
+      if (c.stage >= 4) { st.res = {}; for (const t in S.teams) st.res[t] = seqPts(r, c.q, t); st.answer = r.cfg.questions[c.q].answer; } }
+    else { st.n = r.n; st.open = !!c.open; }
+  }
+  if (c.phase === "board") st.board = board();
+  mq.pub(base() + "/state", st, true);
+}
+function onMsg(topic, m) {
+  const tid = topic.split("/").pop(); if (!m || !/^[A-Z0-9]{8}$/.test(tid)) return;
+  const c = S.cur; let isNew = false;
+  if (!S.teams[tid] && m.name) { S.teams[tid] = { name: String(m.name).slice(0, 30) }; isNew = true; }
+  if (!S.teams[tid]) return;
+  if (m.k === "seq") {
+    let rec = seqRec(m.rid, m.q, tid);
+    if (!rec && c.phase === "seq" && c.rid === m.rid && c.q === m.q && c.stage >= 1 && c.stage <= 3) {
+      S.seq[m.rid] = S.seq[m.rid] || {}; S.seq[m.rid][m.q] = S.seq[m.rid][m.q] || {};
+      rec = S.seq[m.rid][m.q][tid] = { text: String(m.text || "").slice(0, 80), stage: c.stage };
+    }
+    mq.pub(base() + "/dn/" + tid, rec ? { k: "seq", mid: m.mid, rid: m.rid, q: m.q, text: rec.text, stage: rec.stage } : { k: "seq", mid: m.mid, rid: m.rid, q: m.q, late: true, text: "", stage: 0 });
+  } else if (m.k === "sheet") {
+    const open = c.phase === "sheet" && c.rid === m.rid && c.open;
+    if (open && Array.isArray(m.a)) { S.sheet[m.rid] = S.sheet[m.rid] || {}; const old = S.sheet[m.rid][tid] || {}; S.sheet[m.rid][tid] = { a: m.a.slice(0, 40).map(x => String(x || "").slice(0, 60)), man: old.man || {} }; }
+    mq.pub(base() + "/dn/" + tid, { k: "sheet", mid: m.mid, rid: m.rid, closed: !open });
+  }
+  save();
+  if (isNew) pubState();
+  renderBar();
+  if (view !== "stage" || c.phase === "lobby") renderStage(); else counts();
+}
+function probe(i) {
+  return new Promise(res => {
+    if (i >= BROKERS.length) return res(-1);
+    let done = false; const m = new MiniMQTT(BROKERS[i], { onConnect: () => { if (!done) { done = true; m.close(); res(i); } } });
+    setTimeout(() => { if (!done) { done = true; m.close(); probe(i + 1).then(res); } }, 6000);
+  });
+}
+async function boot() {
+  await loadCfg();
+  if (!S) {
+    $("stage").innerHTML = "<h1>Finding a connection…</h1>";
+    const bi = await probe(0);
+    if (bi < 0) { $("stage").innerHTML = "<h1>No connection</h1><p>None of the message servers could be reached from this network. Try a phone hotspot, then reload.</p>"; return; }
+    S = { room: rid(5) + bi, bi, teams: {}, adhoc: [], seq: {}, sheet: {}, prog: {}, cur: { phase: "lobby" } }; save();
+  }
+  mq = new MiniMQTT(BROKERS[S.bi], { onStatus: on => { online = on; renderBar(); }, onConnect: pubState, onMessage: onMsg });
+  mq.sub(base() + "/up/+");
+  setInterval(pubState, 8000);
+  render();
+}
+
+// ---------- actions ----------
+function go(phase, id) {
+  const c = S.cur; if (c.rid) S.prog[c.rid] = { q: c.q, stage: c.stage, open: c.open };
+  if (phase === "lobby" || phase === "board") S.cur = { phase };
+  else { const r = round(id), p = S.prog[id] || {}; S.cur = r.type === "seq" ? { phase: "seq", rid: id, q: p.q || 0, stage: p.stage || 0 } : { phase: "sheet", rid: id, open: p.open !== false }; }
+  view = "stage"; addForm = false; save(); pubState(); render();
+}
+function advance() {
+  const c = S.cur; if (view !== "stage") return;
+  if (c.phase === "seq") {
+    const r = round(c.rid);
+    if (c.stage < 4) c.stage++;
+    else if (c.q < r.n - 1) { c.q++; c.stage = 0; }
+    else return go("board");
+    save(); pubState(); render();
+  } else if (c.phase === "sheet") { c.open = !c.open; save(); pubState(); render(); }
+}
+document.addEventListener("keydown", e => { if (/INPUT|TEXTAREA/.test(e.target.tagName)) return; if (e.key === " " || e.key === "ArrowRight") { e.preventDefault(); advance(); } });
+
+// ---------- rendering ----------
+function render() { renderBar(); renderStage(); }
+function renderBar() {
+  if (!S) return;
+  const c = S.cur;
+  let h = `<span><span class="dot ${online ? "on" : ""}"></span>${online ? "Live" : "Reconnecting"}</span><span>Code <b class="gold">${S.room}</b></span><span>Teams <b>${Object.keys(S.teams).length}</b></span>`;
+  h += `<button class="${c.phase === "lobby" && view === "stage" ? "" : "ghost"}" data-go="lobby">Lobby</button>`;
+  for (const r of rounds()) h += `<button class="${c.rid === r.id && view === "stage" ? "" : "ghost"}" data-go="r:${esc(r.id)}">${esc(r.title)}</button>`;
+  h += `<button class="ghost" data-act="add">+ Round</button><span class="sp"></span>`;
+  h += `<button class="${view === "mark" ? "" : "ghost"}" data-act="mark">Marking</button><button class="${c.phase === "board" && view === "stage" ? "" : "ghost"}" data-go="board">Scores</button>`;
+  h += `<button class="${resetArm ? "red" : "ghost"}" data-act="reset">${resetArm ? "Click again to wipe everything" : "New quiz"}</button>`;
+  $("bar").innerHTML = h;
+}
+$("bar").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.act !== "reset") resetArm = false;
+  if (b.dataset.go) { const g = b.dataset.go; g.startsWith("r:") ? go("round", g.slice(2)) : go(g); }
+  else if (b.dataset.act === "mark") { view = view === "mark" ? "stage" : "mark"; render(); }
+  else if (b.dataset.act === "add") { addForm = true; view = "stage"; render(); }
+  else if (b.dataset.act === "reset") { if (resetArm) { mq.pub(base() + "/state", { phase: "lobby", teams: {}, ended: true }, true); localStorage.removeItem(HK); location.reload(); } else { resetArm = true; renderBar(); } }
+};
+function counts() {
+  const c = S.cur, n = Object.keys(S.teams).length;
+  if (c.phase === "seq" && $("locked")) $("locked").textContent = Object.keys((S.seq[c.rid] || {})[c.q] || {}).length + " of " + n + " teams locked in";
+  if (c.phase === "sheet" && $("saved")) $("saved").textContent = Object.keys(S.sheet[c.rid] || {}).length + " of " + n + " teams have saved answers";
+}
+function qrSvg(url) { try { const q = qrcode(0, "M"); q.addData(url); q.make(); return q.createSvgTag({ cellSize: 7, margin: 0 }); } catch (e) { return ""; } }
+function renderStage() {
+  const c = S.cur, st = $("stage"), ctrl = $("ctrl"); ctrl.innerHTML = ""; ctrl.style.display = "none";
+  const setCtrl = h => { ctrl.innerHTML = h; ctrl.style.display = "flex"; const b = ctrl.querySelector("[data-adv]"); if (b) b.onclick = advance; };
+  if (addForm) {
+    st.innerHTML = `<h1>Add an answer sheet round</h1><p class="muted">For a round shown on someone else's slides. Teams get numbered boxes; you mark by clicking in Marking.</p>
+      <div class="card" style="max-width:32em"><p><input type="text" id="rt" placeholder="Round name" maxlength="40"></p><p><input type="text" id="rn" placeholder="Number of questions" maxlength="2" inputmode="numeric"></p><p><button id="rok">Add round</button> <button class="ghost" id="rno">Cancel</button></p></div>`;
+    $("rok").onclick = () => { const t = $("rt").value.trim(), n = parseInt($("rn").value, 10); if (!t || !(n > 0 && n <= 40)) return; S.adhoc.push({ id: "A" + rid(4), title: t, n }); addForm = false; save(); render(); };
+    $("rno").onclick = () => { addForm = false; render(); };
+    return;
+  }
+  if (view === "mark") return renderMark(st);
+  if (c.phase === "lobby") {
+    const url = joinBase + "?r=" + S.room, svg = window.qrcode ? qrSvg(url) : "";
+    st.innerHTML = `<h1>🎄 Christmas Quiz</h1><div class="join">${svg ? `<div class="qr">${svg}</div>` : ""}<div><p>One phone per team. Scan, or go to</p><p><b>${esc(joinBase.replace(/^https?:\/\//, ""))}</b></p><p>and enter code</p><div class="code">${S.room}</div></div></div>
+      <p style="margin-top:1.2em">${Object.values(S.teams).map(t => `<span class="chip">${esc(t.name)}</span>`).join("") || '<span class="muted">Waiting for teams…</span>'}</p>
+      ${unlocked ? "" : '<p class="no">Question file not unlocked: open this page from the saved host link. Answer sheet rounds added with "+ Round" still work.</p>'}`;
+    return;
+  }
+  if (c.phase === "board") {
+    const b = board();
+    st.innerHTML = `<h1>🏆 Scores</h1><table class="board">${b.map((r, i) => `<tr><td class="num">${i + 1}</td><td>${esc(r[1])}</td><td class="num"><b>${r[2]}</b></td></tr>`).join("")}</table>`;
+    return;
+  }
+  const r = round(c.rid); if (!r) return go("lobby");
+  if (c.phase === "sheet") {
+    st.innerHTML = `<p class="muted">Round</p><h1>${esc(r.title)}</h1><p>${r.n} answers. Type them on your phone and press <b class="gold">Save answers</b>.</p><p class="gold" id="saved"></p><h2>${c.open ? "" : "Round closed 🔒"}</h2>`;
+    setCtrl(`<button data-adv>${c.open ? "Close round" : "Reopen round"}</button>`);
+    counts(); return;
+  }
+  // sequence round
+  const Q = r.cfg.questions[c.q], s = c.stage;
+  let h = `<p class="muted">${esc(r.title)}: question ${c.q + 1} of ${r.n}</p>`;
+  if (s === 0 && c.q === 0) h += `<h1>What comes fourth?</h1><p>Three clues appear one at a time. Lock in the <b>fourth</b> item on your phone.</p><p><b class="gold">5 points</b> after one clue, <b class="gold">3</b> after two, <b class="gold">2</b> after three. One answer only; a wrong answer scores nothing.</p>`;
+  else h += `<h1>${s >= 4 ? "The sequence" : s === 0 ? "Get ready…" : "For " + SEQ_POINTS[s - 1] + " points"}</h1>`;
+  h += `<div class="tiles">`;
+  for (let i = 0; i < 3; i++) h += s > i ? `<div class="tile"><small>${i + 1}</small>${esc(Q.clues[i])}</div>` : `<div class="tile hid">${i + 1}</div>`;
+  h += s >= 4 ? `<div class="tile ans"><small>4</small>${esc(Q.answer)}</div>` : `<div class="tile hid">?</div>`;
+  h += `</div>`;
+  if (s >= 1 && s <= 3) h += `<div class="timer"><i></i></div>`;
+  if (s >= 4) {
+    const win = Object.keys(S.teams).map(t => [S.teams[t].name, seqPts(r, c.q, t)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+    h += `<p>${esc(Q.note || "")}</p><p>${win.map(w => `<span class="chip">${esc(w[0])} <b>+${w[1]}</b></span>`).join("") || '<span class="muted">Nobody scored on this one.</span>'}</p>`;
+  } else h += `<p class="gold" id="locked" style="margin-top:1em"></p>`;
+  st.innerHTML = h;
+  setCtrl(`<button data-adv>${s === 0 ? "Show clue 1" : s < 3 ? "Next clue" : s === 3 ? "Reveal answer" : c.q < r.n - 1 ? "Next question" : "Show scores"} ▶</button><span class="muted" style="align-self:center">or press space</span>`);
+  counts();
+}
+function renderMark(st) {
+  const rs = rounds(); if (!rs.length) { st.innerHTML = "<h1>Marking</h1><p>No rounds yet.</p>"; return; }
+  const r = round(markRid) || round(S.cur.rid) || rs[0]; markRid = r.id;
+  const tids = Object.keys(S.teams).sort((a, b) => S.teams[a].name.localeCompare(S.teams[b].name));
+  let h = `<h2>Marking</h2><p>${rs.map(x => `<button class="${x.id === r.id ? "" : "ghost"}" data-mr="${esc(x.id)}">${esc(x.title)}</button>`).join(" ")}</p><p class="muted">Green scores, red does not. Click any answer to overrule the automatic mark.</p><div style="overflow:auto"><table><tr><th>Team</th>`;
+  for (let i = 0; i < r.n; i++) h += `<th>${i + 1}</th>`;
+  h += `<th class="num">Pts</th><th></th></tr>`;
+  if (r.cfg) { h += `<tr><td class="muted">Answer</td>`; for (let i = 0; i < r.n; i++) h += `<td class="muted" style="font-size:.8em">${esc(r.type === "seq" ? r.cfg.questions[i].answer : (r.cfg.show || [])[i] || "")}</td>`; h += `<td></td><td></td></tr>`; }
+  for (const t of tids) {
+    h += `<tr><td>${esc(S.teams[t].name)}</td>`;
+    for (let i = 0; i < r.n; i++) {
+      let txt = "", ok = false, has = false;
+      if (r.type === "seq") { const rec = seqRec(r.id, i, t); if (rec) { has = true; txt = rec.text + " [clue " + rec.stage + "]"; ok = seqPts(r, i, t) > 0; } }
+      else { const sh = (S.sheet[r.id] || {})[t]; if (sh) { has = true; txt = sh.a[i] || ""; ok = sheetOk(r, t, i); } }
+      h += has ? `<td class="m ${ok ? "y" : "n"}" data-t="${t}" data-i="${i}">${esc(txt) || "&nbsp;"}</td>` : `<td class="muted">·</td>`;
+    }
+    h += `<td class="num"><b>${roundPts(r, t)}</b></td><td><button class="ghost" data-rm="${t}" style="font-size:.7em">remove team</button></td></tr>`;
+  }
+  h += `</table></div><div style="height:4em"></div>`;
+  st.innerHTML = h;
+  st.querySelectorAll("[data-mr]").forEach(b => b.onclick = () => { markRid = b.dataset.mr; renderStage(); });
+  st.querySelectorAll("td.m").forEach(td => td.onclick = () => {
+    const t = td.dataset.t, i = +td.dataset.i;
+    if (r.type === "seq") { const rec = seqRec(r.id, i, t); rec.man = !(seqPts(r, i, t) > 0); }
+    else { const sh = S.sheet[r.id][t]; sh.man = sh.man || {}; sh.man[i] = !sheetOk(r, t, i); }
+    save(); pubState(); renderStage();
+  });
+  st.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => {
+    if (b.dataset.sure) { const t = b.dataset.rm; delete S.teams[t]; for (const k in S.sheet) delete S.sheet[k][t]; for (const k in S.seq) for (const q in S.seq[k]) delete S.seq[k][q][t]; save(); pubState(); render(); }
+    else { b.dataset.sure = 1; b.textContent = "click again"; b.className = "red"; }
+  });
+}
+boot();
+</script>
+</body>
+</html>
