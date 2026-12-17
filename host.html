@@ -17,7 +17,7 @@
 const HK = "xq26host";
 let CFG = { rounds: [] }, unlocked = false;
 let S = JSON.parse(localStorage.getItem(HK) || "null");
-let mq = null, online = false, view = "stage", markRid = null, addForm = false, resetArm = false;
+let mq = null, online = false, view = "stage", markRid = null, markMode = "q", addForm = false, resetArm = false;
 const $ = id => document.getElementById(id);
 const save = () => localStorage.setItem(HK, JSON.stringify(S));
 const base = () => TOPIC(S.room);
@@ -223,7 +223,50 @@ function renderMark(st) {
   const rs = rounds(); if (!rs.length) { st.innerHTML = "<h1>Marking</h1><p>No rounds yet.</p>"; return; }
   const r = round(markRid) || round(S.cur.rid) || rs[0]; markRid = r.id;
   const tids = Object.keys(S.teams).sort((a, b) => S.teams[a].name.localeCompare(S.teams[b].name));
-  let h = `<h2>Marking</h2><p>${rs.map(x => `<button class="${x.id === r.id ? "" : "ghost"}" data-mr="${esc(x.id)}">${esc(x.title)}</button>`).join(" ")}</p><p class="muted">Green scores, red does not. Click any answer to overrule the automatic mark.</p><div style="overflow:auto"><table><tr><th>Team</th>`;
+  let h = `<p><button class="${markMode === "q" ? "" : "ghost"}" data-mm="q">Mark by question</button> <button class="${markMode === "t" ? "" : "ghost"}" data-mm="t">All answers by team</button></p><p>${rs.map(x => `<button class="${x.id === r.id ? "" : "ghost"}" data-mr="${esc(x.id)}">${esc(x.title)}</button>`).join(" ")}</p>`;
+  const wireTop = () => { st.querySelectorAll("[data-mr]").forEach(b => b.onclick = () => { markRid = b.dataset.mr; renderStage(); }); st.querySelectorAll("[data-mm]").forEach(b => b.onclick = () => { markMode = b.dataset.mm; renderStage(); }); };
+  if (markMode === "q") {
+    // one row per question; identical answers are grouped so one click marks every team that gave it
+    h += `<p class="muted">Each different answer appears once with the number of teams that gave it. Click to switch it between right (green) and wrong (red) for all of them.</p>`;
+    const G = [];
+    const chips = (i, kind, stage, list) => { // list: [tid, text, ok]
+      const m = new Map();
+      for (const [t, text, ok] of list) { const k = norm(text); if (!m.has(k)) m.set(k, { label: text, tids: [], ok }); m.get(k).tids.push(t); }
+      let o = "";
+      for (const [k, g] of [...m.entries()].sort((a, b) => b[1].tids.length - a[1].tids.length)) {
+        if (!k) { o += `<span class="chip muted">blank ×${g.tids.length}</span>`; continue; }
+        G.push({ i, kind, tids: g.tids, ok: g.ok });
+        o += `<span class="chip m ${g.ok ? "y" : "n"}" data-g="${G.length - 1}" style="cursor:pointer" title="${esc(g.tids.map(t => S.teams[t].name).join(", "))}">${esc(g.label)} <b>×${g.tids.length}</b></span>`;
+      }
+      return o;
+    };
+    h += `<table>`;
+    for (let i = 0; i < r.n; i++) {
+      if (r.type === "seq") {
+        const Qc = r.cfg.questions[i]; let cell = "";
+        for (let s = 1; s <= 3; s++) { const l = tids.filter(t => { const x = seqRec(r.id, i, t); return x && x.text && x.stage === s; }).map(t => [t, seqRec(r.id, i, t).text, itemOk(r, i, t)]); if (l.length) cell += `<div><span class="muted">${ORD[s - 1]} (${esc(Qc.items[s])}, ${SEQ_POINTS[s - 1]} pts):</span> ${chips(i, "item", s, l)}</div>`; }
+        const lb = tids.filter(t => { const x = seqRec(r.id, i, t); return x && x.btext; }).map(t => [t, seqRec(r.id, i, t).btext, bonusOk(r, i, t)]);
+        if (lb.length) cell += `<div><span class="muted">bonus (${esc(Qc.link)}):</span> ${chips(i, "bonus", 0, lb)}</div>`;
+        h += `<tr><td class="num"><b>${i + 1}</b></td><td>${cell || '<span class="muted">no answers</span>'}</td></tr>`;
+      } else {
+        const l = tids.filter(t => (S.sheet[r.id] || {})[t]).map(t => [t, S.sheet[r.id][t].a[i] || "", sheetOk(r, t, i)]);
+        const key = r.cfg && (r.cfg.show || [])[i];
+        h += `<tr><td class="num"><b>${i + 1}</b></td><td>${key ? `<span class="muted">${esc(key)}:</span> ` : ""}${chips(i, "sheet", 0, l) || '<span class="muted">no answers</span>'}</td></tr>`;
+      }
+    }
+    h += `</table><p class="muted">${Object.keys(r.type === "seq" ? {} : (S.sheet[r.id] || {})).length ? Object.keys(S.sheet[r.id]).length + " of " + tids.length + " teams have saved answers for this round." : ""}</p><div style="height:4em"></div>`;
+    st.innerHTML = h; wireTop();
+    st.querySelectorAll("[data-g]").forEach(el => el.onclick = () => {
+      const g = G[+el.dataset.g], v = !g.ok;
+      for (const t of g.tids) {
+        if (g.kind === "sheet") { const sh = S.sheet[r.id][t]; sh.man = sh.man || {}; sh.man[g.i] = v; }
+        else { const rec = seqRec(r.id, g.i, t); if (g.kind === "bonus") rec.bman = v; else rec.man = v; }
+      }
+      save(); pubState(); renderStage();
+    });
+    return;
+  }
+  h += `<p class="muted">Every team's answers. Green scored, red did not. Click any answer to change the mark for that team.</p><div style="overflow:auto"><table><tr><th>Team</th>`;
   for (let i = 0; i < r.n; i++) h += `<th>${i + 1}</th>`;
   h += `<th class="num">Pts</th><th></th></tr>`;
   if (r.cfg) { h += `<tr><td class="muted">Answer</td>`; for (let i = 0; i < r.n; i++) h += `<td class="muted" style="font-size:.8em">${esc(r.type === "seq" ? r.cfg.questions[i].items.slice(1).join(" / ") + " (" + r.cfg.questions[i].link + ")" : (r.cfg.show || [])[i] || "")}</td>`; h += `<td></td><td></td></tr>`; }
@@ -240,7 +283,7 @@ function renderMark(st) {
   }
   h += `</table></div><div style="height:4em"></div>`;
   st.innerHTML = h;
-  st.querySelectorAll("[data-mr]").forEach(b => b.onclick = () => { markRid = b.dataset.mr; renderStage(); });
+  wireTop();
   st.querySelectorAll(".m").forEach(td => td.onclick = () => {
     const t = td.dataset.t, i = +td.dataset.i;
     if (r.type === "seq") { const rec = seqRec(r.id, i, t); if (td.dataset.k === "bonus") rec.bman = !bonusOk(r, i, t); else rec.man = !itemOk(r, i, t); }
