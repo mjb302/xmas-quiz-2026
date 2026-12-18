@@ -47,3 +47,20 @@ td.num,th.num{text-align:right}
 .board td{font-size:1.25em}.board tr:first-child td{font-size:1.6em;color:var(--gold);font-weight:800}
 .ctrl{position:fixed;left:0;right:0;bottom:0;display:flex;gap:.6em;justify-content:center;padding:.6em;background:rgba(0,0,0,.45)}
 .ctrl button{font-size:1.05em}
+
+/* reindeer race */
+.track{position:relative;margin-top:1vh}
+.lane{display:grid;grid-template-columns:11em 1fr;align-items:center;gap:.6em;height:clamp(44px,7.2vh,84px)}
+.lname{font-weight:800;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:.85em}
+.run{position:relative;height:100%;border-bottom:2px dashed rgba(255,255,255,.25);background:linear-gradient(180deg,rgba(255,255,255,0) 60%,rgba(255,255,255,.08))}
+.tinsel{position:absolute;left:0;right:0;top:0;height:5px;border-radius:3px;background:repeating-linear-gradient(90deg,#c8102e 0 14px,#f4c95d 14px 28px,#39d98a 28px 42px,#fdfaf3 42px 56px);background-size:56px 5px;animation:tinsel 1.2s linear infinite;opacity:.85}
+@keyframes tinsel{to{background-position:56px 0}}
+.deer{position:absolute;bottom:2px;transition:left 2.6s cubic-bezier(.3,.1,.2,1);font-size:clamp(26px,4.6vh,58px);line-height:1;white-space:nowrap}
+.deer .rd{display:inline-block;transform:scaleX(-1);animation:trot .5s ease-in-out infinite alternate}
+.deer .hat{position:absolute;right:-.02em;top:-.5em;font-size:.52em;transform:rotate(14deg)}
+.deer .pts{position:absolute;left:-1.9em;bottom:.25em;font-size:.36em;font-weight:800;color:var(--gold);width:1.7em;text-align:right}
+.deer.lead .rd{filter:drop-shadow(0 0 6px var(--gold))}
+.deer.win .rd{animation:trot .22s ease-in-out infinite alternate;filter:drop-shadow(0 0 10px var(--gold))}
+@keyframes trot{from{transform:scaleX(-1) translateY(0) rotate(0)}to{transform:scaleX(-1) translateY(-12%) rotate(-5deg)}}
+.finish{position:absolute;top:0;bottom:0;left:calc(11em + .6em + (100% - 11em - .6em) * .9);width:14px;background:repeating-conic-gradient(#fff 0 25%,#111 0 50%) 0 0/14px 14px}
+.finish span{position:absolute;top:-1.5em;left:-.4em;font-size:1.4em}
