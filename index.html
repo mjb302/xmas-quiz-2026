@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Christmas Quiz</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <div class="wrap">
@@ -12,9 +12,10 @@
     <h2 style="margin:0">🎄 Christmas Quiz</h2>
     <div class="muted" style="font-size:.85em"><span id="dot" class="dot"></span><span id="who"></span></div>
   </div>
+  <div id="alarm" class="card" style="display:none;margin-bottom:.8em;border:2px solid var(--gold)"></div>
   <div id="app" class="card"></div>
 </div>
-<script src="common.js?v=6"></script>
+<script src="common.js?v=7"></script>
 <script>
 const code = ROOM;
 let me = null, mq = null, st = null, joined = false, bestTs = 0;
@@ -22,12 +23,15 @@ const clients = [];
 const pending = {};          // mid -> message awaiting acknowledgement
 let seqAck = {};             // "rid:q" -> {text, stage, btext}
 let sheetSaved = {};         // rid -> true when the host has the latest save
+let alarmAck = {};           // alarm index -> locked text
+let alarmKey = "", alarmTyped = {};
 const app = document.getElementById("app");
 const LS = k => "xq26:" + code + ":" + k;
 
 function start() {
   me = JSON.parse(localStorage.getItem(LS("me")) || "null");
   seqAck = JSON.parse(localStorage.getItem(LS("seq")) || "{}");
+  alarmAck = JSON.parse(localStorage.getItem(LS("alarm")) || "{}");
   if (!me) return renderJoin();
   connect();
 }
@@ -46,7 +50,7 @@ function renderJoin() {
 function newSession(sid) {   // a fresh quiz from the host: forget answers from any earlier one, keep the team name
   if (localStorage.getItem(LS("sid")) === sid) return;
   for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith(LS("sheet:"))) localStorage.removeItem(k); }
-  seqAck = {}; sheetSaved = {}; for (const k in choiceSel) delete choiceSel[k]; localStorage.setItem(LS("seq"), "{}"); localStorage.setItem(LS("sid"), sid);
+  seqAck = {}; sheetSaved = {}; alarmAck = {}; localStorage.setItem(LS("alarm"), "{}"); for (const k in choiceSel) delete choiceSel[k]; localStorage.setItem(LS("seq"), "{}"); localStorage.setItem(LS("sid"), sid);
   for (const k in pending) delete pending[k];
 }
 function connect() {
@@ -81,11 +85,26 @@ function onAck(m) {
   if (m.mid) delete pending[m.mid];
   if (m.k === "seq") { seqAck[m.rid + ":" + m.q] = { text: m.text, stage: m.stage, btext: m.btext }; localStorage.setItem(LS("seq"), JSON.stringify(seqAck)); }
   if (m.k === "sheet") { sheetSaved[m.rid] = m.closed ? "closed" : true; }
+  if (m.k === "alarm" && m.text) { alarmAck[m.i] = m.text; localStorage.setItem(LS("alarm"), JSON.stringify(alarmAck)); }
   render();
 }
 let lastKey = "";
+function renderAlarm() {
+  const el = document.getElementById("alarm"), a = st && st.alarm;
+  if (!a) { if (alarmKey !== "") { alarmKey = ""; el.style.display = "none"; el.innerHTML = ""; } return; }
+  const i = a.i, done = alarmAck[i], busy = Object.values(pending).some(m => m.k === "alarm" && m.i === i);
+  const key = [i, done, busy].join("|");
+  if (key === alarmKey) return; alarmKey = key;
+  el.style.display = "block";
+  if (done) { el.innerHTML = `<p class="big">🔔 Alarm ${i + 1}: locked in 🔒</p><p><b>${esc(done)}</b></p>`; return; }
+  if (busy) { el.innerHTML = `<p class="big">🔔 Alarm ${i + 1}: sending…</p>`; return; }
+  el.innerHTML = `<p class="big">🔔 Alarm ${i + 1} of ${a.n}: what is it?</p><input type="text" id="alm" maxlength="60" autocomplete="off" placeholder="Name that alarm"><p><button id="almb" class="red">Lock in</button> <span class="muted">One go only.</span></p>`;
+  const inp = document.getElementById("alm"); inp.value = alarmTyped[i] || ""; inp.oninput = () => { alarmTyped[i] = inp.value; };
+  document.getElementById("almb").onclick = () => { const v = inp.value.trim(); if (!v) return; send({ k: "alarm", i, text: v.slice(0, 60) }); renderAlarm(); };
+}
 function render() {
   if (!st) return;
+  renderAlarm();
   const s = st;
   if (s.phase === "lobby" || !s.phase) {
     lastKey = "lobby";

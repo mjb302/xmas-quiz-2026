@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Christmas Quiz: host</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" onerror="void 0"></script>
 </head>
 <body>
 <div id="bar"></div>
 <div id="stage"></div>
 <div id="ctrl" class="ctrl"></div>
-<script src="common.js?v=6"></script>
+<script src="common.js?v=7"></script>
 <script>
 const HK = "xq26host:" + ROOM;
 let CFG = { rounds: [] }, unlocked = false;
@@ -79,6 +79,7 @@ function pubState() {
       if (c.stage >= 4) { st.res = {}; for (const t in S.teams) st.res[t] = seqPts(r, c.q, t); st.answer = r.cfg.questions[c.q].items.join("; ") + ". " + r.cfg.questions[c.q].link; } }
     else { st.n = r.n; st.open = !!c.open; if (r.cfg && r.cfg.choices) st.choices = r.cfg.choices; }
   }
+  if (S.alarm) { const ar = round("alarms"); if (ar) st.alarm = { i: S.alarm.i, n: ar.n }; }
   if (c.phase === "board") st.board = board();
   mq.pub(base() + "/state", st, true);
 }
@@ -103,6 +104,13 @@ function onMsg(topic, m) {
     }
     rec = rec || {};
     mq.pub(base() + "/dn/" + tid, { k: "seq", mid: m.mid, rid: m.rid, q: m.q, text: rec.text || "", stage: rec.stage || 0, btext: rec.btext || "" });
+  } else if (m.k === "alarm") {
+    S.sheet.alarms = S.sheet.alarms || {};
+    const rec = S.sheet.alarms[tid] = S.sheet.alarms[tid] || { a: [], man: {} };
+    const i = +m.i;
+    if (S.alarm && S.alarm.i === i && !rec.a[i]) rec.a[i] = String(m.text || "").slice(0, 60);
+    for (let k = 0; k < rec.a.length; k++) if (rec.a[k] == null) rec.a[k] = "";
+    mq.pub(base() + "/dn/" + tid, { k: "alarm", mid: m.mid, i, text: rec.a[i] || "", late: !rec.a[i] });
   } else if (m.k === "sheet") {
     const open = c.phase === "sheet" && c.rid === m.rid && c.open;
     if (open && Array.isArray(m.a)) { S.sheet[m.rid] = S.sheet[m.rid] || {}; const old = S.sheet[m.rid][tid] || {}; S.sheet[m.rid][tid] = { a: m.a.slice(0, 40).map(x => String(x || "").slice(0, 60)), man: old.man || {} }; }
@@ -160,7 +168,11 @@ function renderBar() {
   const c = S.cur;
   let h = `<span><span class="dot ${online ? "on" : ""}"></span>${online ? "Live" : "Reconnecting"}</span><span>Teams <b>${Object.keys(S.teams).length}</b></span>`;
   h += `<button class="${c.phase === "lobby" && view === "stage" ? "" : "ghost"}" data-go="lobby">Lobby</button>`;
-  for (const r of rounds()) h += `<button class="${c.rid === r.id && view === "stage" ? "" : "ghost"}" data-go="r:${esc(r.id)}">${esc(r.title)}</button>`;
+  for (const r of rounds()) if (r.id !== "alarms") h += `<button class="${c.rid === r.id && view === "stage" ? "" : "ghost"}" data-go="r:${esc(r.id)}">${esc(r.title)}</button>`;
+  const ar = round("alarms");
+  if (ar) { h += `<span style="margin-left:.6em">🔔 Alarm</span>`;
+    for (let i = 0; i < ar.n; i++) { const on = S.alarm && S.alarm.i === i, got = Object.values(S.sheet.alarms || {}).filter(x => x.a[i]).length;
+      h += `<button class="${on ? "red" : "ghost"}" data-alarm="${i}" title="Open or close alarm ${i + 1} on the phones">${i + 1}${on ? " open: " + got + " in" : got ? " (" + got + ")" : ""}</button>`; } }
   h += `<button class="ghost" data-act="add">+ Round</button><span class="sp"></span>`;
   h += `<button class="${view === "mark" ? "" : "ghost"}" data-act="mark">Marking</button><button class="${c.phase === "board" && view === "stage" ? "" : "ghost"}" data-go="board">Scores</button>`;
   h += `<button class="${resetArm ? "red" : "ghost"}" data-act="reset">${resetArm ? "Click again to wipe everything" : "New quiz"}</button>`;
@@ -169,6 +181,7 @@ function renderBar() {
 $("bar").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.act !== "reset") resetArm = false;
+  if (b.dataset.alarm !== undefined) { const i = +b.dataset.alarm; S.alarm = (S.alarm && S.alarm.i === i) ? null : { i }; save(); pubState(); renderBar(); return; }
   if (b.dataset.go) { const g = b.dataset.go; g.startsWith("r:") ? go("round", g.slice(2)) : go(g); }
   else if (b.dataset.act === "mark") { view = view === "mark" ? "stage" : "mark"; render(); }
   else if (b.dataset.act === "add") { addForm = true; view = "stage"; render(); }
