@@ -161,6 +161,36 @@ function advance() {
 }
 document.addEventListener("keydown", e => { if (/INPUT|TEXTAREA/.test(e.target.tagName)) return; if (e.key === " " || e.key === "ArrowRight") { e.preventDefault(); if (view === "race") raceNext(); else advance(); } });
 
+// ---------- rehearsal data ----------
+function demoData() {
+  const names = ["Elf and Safety", "The Wise Men", "Sprout Squad", "Grinch Mob", "Bauble Heads", "Yule Be Sorry", "Holly Jolly Geris", "Silent Knights"];
+  const wrong = ["no idea", "pass", "Die Hard", "sprouts", "?"], rnd = p => Math.random() < p, pick = a => a[Math.floor(Math.random() * a.length)];
+  names.forEach((n, k) => {
+    const t = "TEST" + String(1000 + k), skill = 0.35 + 0.07 * k * Math.random() + 0.25 * Math.random();
+    S.teams[t] = { name: n };
+    for (const r of rounds()) {
+      if (r.type === "seq") {
+        S.seq[r.id] = S.seq[r.id] || {};
+        r.cfg.questions.forEach((Q, q) => {
+          S.seq[r.id][q] = S.seq[r.id][q] || {};
+          const stage = 1 + Math.floor(Math.random() * 3), rec = { text: rnd(skill) ? Q.items[stage] : pick(wrong), stage };
+          if (rnd(0.5)) rec.btext = rnd(skill) ? Q.link : pick(wrong);
+          S.seq[r.id][q][t] = rec;
+        });
+      } else {
+        const a = [], man = {};
+        for (let i = 0; i < r.n; i++) {
+          const key = r.cfg && r.cfg.show && r.cfg.show[i], ok = rnd(skill);
+          if (key && key !== "?") a.push(ok ? key : (r.cfg.choices ? pick(r.cfg.choices) : pick(wrong)));
+          else { a.push(ok ? "right answer" : pick(wrong)); man[i] = ok; }
+        }
+        S.sheet[r.id] = S.sheet[r.id] || {}; S.sheet[r.id][t] = { a, man };
+      }
+    }
+  });
+  save(); pubState(); render();
+}
+
 // ---------- reindeer race ----------
 const HATS = ["🎩", "👒", "🎓", "⛑️", "👑", "🧢", "🪖", "🎀", "🪩", "🧣", "🕶️", "🥽"];
 function raceRounds() { return rounds().filter(r => Object.keys(S.teams).some(t => roundPts(r, t) > 0)); }
@@ -237,7 +267,9 @@ function renderStage() {
     const url = joinBase, svg = window.qrcode ? qrSvg(url) : "";
     st.innerHTML = `<h1>🎄 Christmas Quiz</h1><div class="join">${svg ? `<div class="qr">${svg}</div>` : ""}<div><p>One phone per team. Scan, or go to</p><div class="code" style="font-size:1.7em;letter-spacing:0">${esc(joinBase.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</div><p>and enter your team name.</p></div></div>
       <p style="margin-top:1.2em">${Object.values(S.teams).map(t => `<span class="chip">${esc(t.name)}</span>`).join("") || '<span class="muted">Waiting for teams…</span>'}</p>
+      ${Object.keys(S.teams).length ? "" : '<p><button class="ghost" id="demo" style="font-size:.6em">Add test teams (for a rehearsal; clear with New quiz)</button></p>'}
       ${unlocked ? "" : '<p class="no">Question file not unlocked: open this page from the saved host link. Answer sheet rounds added with "+ Round" still work.</p>'}`;
+    if ($("demo")) $("demo").onclick = demoData;
     return;
   }
   if (c.phase === "board") {
