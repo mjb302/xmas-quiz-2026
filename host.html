@@ -5,21 +5,21 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Christmas Quiz: host</title>
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" onerror="void 0"></script>
 </head>
 <body>
 <div id="bar"></div>
 <div id="stage"></div>
 <div id="ctrl" class="ctrl"></div>
-<script src="common.js?v=8"></script>
+<script src="common.js?v=9"></script>
 <script>
 const HK = "xq26host:" + ROOM;
 let CFG = { rounds: [] }, unlocked = false;
 let S = JSON.parse(localStorage.getItem(HK) || "null");
 if (S && (S.room !== ROOM || !S.sid)) S = null;   // state from an older version: start afresh
 const INST = rid(6), BOOT = Date.now(); let passive = false;
-let mq = null, online = false, view = "stage", markRid = null, markMode = "q", raceStep = -1, addForm = false, resetArm = false;
+let mq = null, online = false, view = "stage", markRid = null, markMode = "q", raceStep = -1, raceMode = "live", raceFinal = false, addForm = false, resetArm = false;
 const $ = id => document.getElementById(id);
 const save = () => localStorage.setItem(HK, JSON.stringify(S));
 const base = () => TOPIC(S.room);
@@ -159,7 +159,7 @@ function advance() {
     save(); pubState(); render();
   } else if (c.phase === "sheet") { c.open = !c.open; save(); pubState(); render(); }
 }
-document.addEventListener("keydown", e => { if (/INPUT|TEXTAREA/.test(e.target.tagName)) return; if (e.key === " " || e.key === "ArrowRight") { e.preventDefault(); if (view === "race") raceNext(); else advance(); } });
+document.addEventListener("keydown", e => { if (/INPUT|TEXTAREA/.test(e.target.tagName)) return; if (e.key === " " || e.key === "ArrowRight") { e.preventDefault(); if (view === "race") { if (raceMode === "replay") raceNext(); } else advance(); } });
 
 // ---------- rehearsal data ----------
 function demoData() {
@@ -197,25 +197,39 @@ function raceRounds() { return rounds().filter(r => Object.keys(S.teams).some(t 
 function raceNext() { const n = raceRounds().length; if (raceStep < n - 1) { raceStep++; renderRace($("stage")); if (raceStep === n - 1) { S.cur = { phase: "board" }; save(); pubState(); renderBar(); } } }
 function renderRace(st) {
   const rr = raceRounds(), tids = Object.keys(S.teams).sort((a, b) => S.teams[a].name.localeCompare(S.teams[b].name));
-  const cum = t => rr.slice(0, raceStep + 1).reduce((a, r) => a + roundPts(r, t), 0);
-  const fin = Math.max(1, ...tids.map(t => rr.reduce((a, r) => a + roundPts(r, t), 0)));
-  const last = raceStep >= rr.length - 1 && rr.length > 0;
-  if (!$("race") || $("race").dataset.n !== String(tids.length)) {
-    st.innerHTML = `<div id="race" data-n="${tids.length}"><h1 id="racecap"></h1><div class="track">${tids.map((t, i) => `<div class="lane"><div class="lname">${esc(S.teams[t].name)}</div><div class="run"><div class="tinsel"></div><div class="deer" data-t="${t}" style="left:0%"><span class="hat">${HATS[i % HATS.length]}</span><span class="rd">🦌</span><span class="pts"></span></div></div></div>`).join("")}<div class="finish"><span>🏁</span></div></div><p id="racewin" class="big gold" style="text-align:center;min-height:1.6em"></p></div><div style="height:4em"></div>`;
+  const total = t => rr.reduce((a, r) => a + roundPts(r, t), 0);
+  const live = raceMode === "live", nAll = rounds().length;
+  const cum = t => live ? total(t) : rr.slice(0, raceStep + 1).reduce((a, r) => a + roundPts(r, t), 0);
+  const fin = Math.max(1, ...tids.map(total));
+  const last = live ? raceFinal : (raceStep >= rr.length - 1 && rr.length > 0);
+  const fresh = !$("race") || $("race").dataset.n !== String(tids.length);
+  S.racePrev = S.racePrev || {};
+  if (fresh) {
+    st.innerHTML = `<div id="race" data-n="${tids.length}"><h1 id="racecap"></h1><p id="racesub" class="gold" style="margin:-.3em 0 .4em;min-height:1.3em"></p><div class="track">${tids.map((t, i) => `<div class="lane"><div class="lname">${esc(S.teams[t].name)}</div><div class="run"><div class="tinsel"></div><div class="deer" data-t="${t}" style="left:${live ? (S.racePrev[t] || 0) : 0}%"><span class="hat">${HATS[i % HATS.length]}</span><span class="rd">🦌</span><span class="pts"></span></div></div></div>`).join("")}<div class="finish"><span>🏁</span></div></div><p id="racewin" class="big gold" style="text-align:center;min-height:1.6em"></p></div><div style="height:4em"></div>`;
   }
-  $("racecap").textContent = raceStep < 0 ? "🦌 The Great Reindeer Race" : last ? "🏁 The finish!" : "After: " + rr[raceStep].title;
-  const lead = Math.max(...tids.map(cum), 0);
-  st.querySelectorAll(".deer").forEach(d => {
-    const s = cum(d.dataset.t), win = last && s === fin;
-    d.style.left = (win ? 93 : 80 * s / fin) + "%";            // the finish line sits at 88%: only a winner crosses it
-    d.querySelector(".pts").textContent = raceStep < 0 ? "" : s;
-    d.classList.toggle("win", win); d.classList.toggle("lead", !last && raceStep >= 0 && s === lead && s > 0);
+  // live: the pack moves along as rounds are completed; the leader only reaches the line at the final result
+  const frac = live ? (last ? 1 : rr.length / Math.max(1, nAll)) : 1;
+  const lead = Math.max(...tids.map(cum), 0), sorted = tids.map(cum).sort((x, y) => y - x);
+  $("racecap").textContent = last ? "🏁 The finish!" : live ? (rr.length ? "Standings after " + rr.length + " of " + nAll + " rounds" : "🦌 On the start line") : raceStep < 0 ? "🦌 The Great Reindeer Race" : "After: " + rr[raceStep].title;
+  const leaders = tids.filter(t => cum(t) === lead && lead > 0).map(t => S.teams[t].name);
+  $("racesub").textContent = last || !lead ? "" : leaders.length > 1 ? "Tied for the lead: " + leaders.join(", ") : leaders[0] + " leads by " + (lead - (sorted[1] || 0)) + (sorted.length > 2 ? "; " + (lead - sorted[2]) + " covers the top three" : "");
+  const place = () => st.querySelectorAll(".deer").forEach(d => {
+    const s = cum(d.dataset.t), win = last && s === fin && fin > 0, pos = win ? 93 : 80 * (s / (live ? Math.max(1, lead) : fin)) * frac;
+    d.style.left = pos + "%"; if (live) S.racePrev[d.dataset.t] = Math.min(pos, 80);
+    d.querySelector(".pts").textContent = (!live && raceStep < 0) ? "" : s;
+    d.classList.toggle("win", win); d.classList.toggle("lead", !last && s === lead && s > 0);
   });
-  $("racewin").textContent = last ? "🏆 " + tids.filter(t => cum(t) === fin).map(t => S.teams[t].name).join(" and ") + " 🏆 🎉" : "";
+  if (fresh && live) setTimeout(() => { place(); save(); }, 80); else { place(); if (live) save(); }
+  $("racewin").textContent = last ? "🏆 " + tids.filter(t => total(t) === fin).map(t => S.teams[t].name).join(" and ") + " 🏆 🎉" : "";
   const ctrl = $("ctrl"); ctrl.style.display = "flex";
-  ctrl.innerHTML = last ? `<button class="ghost" id="rre">Run it again</button>` : `<button id="rgo">${raceStep < 0 ? "Start the race" : "Next round"} ▶</button><span class="muted" style="align-self:center">or press space. ${rr.length - raceStep - 1} to go</span>`;
-  if ($("rgo")) $("rgo").onclick = raceNext;
-  if ($("rre")) $("rre").onclick = () => { raceStep = -1; renderRace(st); };
+  ctrl.innerHTML = live
+    ? (last ? `<button class="ghost" id="rlive">Back to standings</button>` : `<button id="rfin" class="red">🏁 Final result</button>`) + `<button class="ghost" id="rrep">Replay round by round</button>`
+    : (last ? `<button class="ghost" id="rre">Run it again</button>` : `<button id="rgo">${raceStep < 0 ? "Start the race" : "Next round"} ▶</button><span class="muted" style="align-self:center">or press space. ${rr.length - raceStep - 1} to go</span>`) + `<button class="ghost" id="rlive">Live standings</button>`;
+  const on = (id, f) => { if ($(id)) $(id).onclick = f; };
+  on("rgo", raceNext); on("rre", () => { raceStep = -1; renderRace(st); });
+  on("rfin", () => { raceFinal = true; S.cur = { phase: "board" }; save(); pubState(); renderBar(); renderRace(st); });
+  on("rlive", () => { raceMode = "live"; raceFinal = false; st.innerHTML = ""; renderRace(st); });
+  on("rrep", () => { raceMode = "replay"; raceStep = -1; st.innerHTML = ""; renderRace(st); });
 }
 
 // ---------- rendering ----------
@@ -241,7 +255,7 @@ $("bar").onclick = e => {
   if (b.dataset.alarm !== undefined) { const i = +b.dataset.alarm; S.alarm = (S.alarm && S.alarm.i === i) ? null : { i }; save(); pubState(); renderBar(); return; }
   if (b.dataset.go) { const g = b.dataset.go; g.startsWith("r:") ? go("round", g.slice(2)) : go(g); }
   else if (b.dataset.act === "mark") { view = view === "mark" ? "stage" : "mark"; render(); }
-  else if (b.dataset.act === "race") { view = view === "race" ? "stage" : "race"; raceStep = -1; render(); }
+  else if (b.dataset.act === "race") { view = view === "race" ? "stage" : "race"; raceStep = -1; raceMode = "live"; raceFinal = false; render(); }
   else if (b.dataset.act === "add") { addForm = true; view = "stage"; render(); }
   else if (b.dataset.act === "reset") { if (resetArm) { mq.pub(base() + "/state", { phase: "lobby", teams: {}, ended: true, ts: Date.now() }, true); localStorage.removeItem(HK); location.reload(); } else { resetArm = true; renderBar(); } }
 };
